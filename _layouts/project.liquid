@@ -28,7 +28,7 @@ layout: default
       <div class="pj-actions">
         {% for l in page.links %}
           {% assign href = l.url %}
-          {% unless href contains '://' %}{% assign href = l.url | relative_url %}{% endunless %}
+          {% assign first_char = href | slice: 0 %}{% unless href contains '://' or first_char == '#' %}{% assign href = l.url | relative_url %}{% endunless %}
           <a class="pj-btn{% if l.primary %} pj-btn-primary{% endif %}" href="{{ href }}" {% if href contains '://' or href contains '.pdf' %}target="_blank" rel="noopener"{% endif %}>
             {% if l.icon %}<i class="{{ l.icon }}"></i>{% endif %}
             {{ l.label }}

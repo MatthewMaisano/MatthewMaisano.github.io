@@ -11,8 +11,8 @@ category: work
 related_publications: false
 stack: [General relativity, Supergravity, AdS/CFT, Numerical ODEs, Python]
 links:
-  - label: Read the thesis (PDF)
-    url: assets/pdf/Maisano_MSc_thesis.pdf
+  - label: Request the thesis (PDF)
+    url: "#request-thesis"
     icon: fa-solid fa-file-pdf
     primary: true
 highlights:
@@ -102,3 +102,29 @@ Here the geometry near the horizon is AdS<sub>2</sub> × Sol, and small deformat
   <div class="pj-feature"><strong>Thermodynamics &amp; holography</strong><p>Temperature, entropy and free energy of the new Sol black holes, and their dual interpretation.</p></div>
   <div class="pj-feature"><strong>Singularities</strong><p>A systematic classification of the power-law behaviours where the geometry collapses.</p></div>
 </div>
+
+## Request the full thesis {#request-thesis}
+
+<div class="pj-callout pj-request" markdown="0">
+  <p id="thesis-request-intro">The full PDF is available on request. Leave your name and email and I will send it to you personally, usually within a day or two.</p>
+  <p id="thesis-request-done" class="pj-request-done" hidden><strong>Thanks, your request has been sent!</strong> I will get back to you by email shortly.</p>
+  <form id="thesis-request-form" class="pj-form" action="https://formsubmit.co/matthew.maisano01@gmail.com" method="POST">
+    <input type="hidden" name="_subject" value="Richiesta tesi dal sito: Homogeneous black holes in 5D">
+    <input type="hidden" name="_template" value="table">
+    <input type="hidden" name="_next" value="{{ site.url }}{{ page.url | relative_url }}?request=sent#request-thesis">
+    <input type="text" name="_honey" style="display:none" tabindex="-1" autocomplete="off">
+    <label>Name <input type="text" name="name" required autocomplete="name"></label>
+    <label>Email <input type="email" name="email" required autocomplete="email"></label>
+    <label>Affiliation / role <span class="pj-optional">(optional)</span> <input type="text" name="affiliation" autocomplete="organization"></label>
+    <label>Why are you interested? <span class="pj-optional">(optional)</span> <textarea name="message" rows="3"></textarea></label>
+    <button type="submit" class="pj-btn pj-btn-primary"><i class="fa-solid fa-paper-plane"></i> Send request</button>
+  </form>
+</div>
+
+<script>
+  if (new URLSearchParams(window.location.search).get('request') === 'sent') {
+    document.getElementById('thesis-request-form').hidden = true;
+    document.getElementById('thesis-request-intro').hidden = true;
+    document.getElementById('thesis-request-done').hidden = false;
+  }
+</script>

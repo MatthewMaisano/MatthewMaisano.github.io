@@ -491,3 +491,47 @@
   flex-wrap: wrap;
   gap: 0.9rem;
 }
+
+/* ---------- Thesis request form ---------- */
+
+.pj-form {
+  display: grid;
+  gap: 0.8rem;
+  max-width: 32rem;
+  margin-top: 0.75rem;
+}
+
+.pj-form label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+  margin: 0;
+}
+
+.pj-form input,
+.pj-form textarea {
+  font: inherit;
+  font-weight: 400;
+  padding: 0.5rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--global-divider-color);
+  background: var(--global-bg-color);
+  color: var(--global-text-color);
+}
+
+.pj-form input:focus,
+.pj-form textarea:focus {
+  outline: none;
+  border-color: var(--global-theme-color);
+}
+
+.pj-form button {
+  justify-self: start;
+  cursor: pointer;
+}
+
+.pj-optional {
+  font-weight: 400;
+  color: var(--global-text-color-light);
+}
