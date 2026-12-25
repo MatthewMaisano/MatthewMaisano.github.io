@@ -14813,9 +14813,14 @@ void main(){
             try {
               history.replaceState(null, "", location.href.split("#")[0]);
             } catch (e) {}
+            if (GAME.debug.mode !== "title") {
+              N.close();
+              GAME.go("title", 1);
+            }
             N.join(m[1].toUpperCase());
           }
         };
+        addEventListener("hashchange", () => N.auto()); // invito aperto a gioco già caricato
         const knock = (c, t) =>
           c.on("data", (m) => {
             if (t !== tok || !Array.isArray(m)) return;
