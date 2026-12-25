@@ -16694,19 +16694,19 @@ void main(){
         c.translate(x, y);
         c.globalAlpha *= a;
         c.fillStyle = col;
-        c.beginPath();
         for (let i = 0; i < n; i++) {
           const th = ((i + hash(i * 3 + k)) / n) * TAU,
             q = 1 + hash(i * 7 + k) * 0.7,
             W = w * (0.25 + hash(i * 5 + k));
+          c.beginPath();
           c.moveTo(Math.cos(th) * r * q, Math.sin(th) * ry * q);
           c.lineTo(Math.cos(th - W) * 1500, Math.sin(th - W) * 1500);
           c.lineTo(Math.cos(th + W) * 1500, Math.sin(th + W) * 1500);
           c.closePath();
+          c.fill();
         }
-        c.fill();
         c.restore();
-      }
+      } // un triangolo alla volta: la scheda grafica li digerisce molto meglio di un'unica sagoma enorme
       /* figura vettoriale nitida; con cen il punto (x, y) è il centro del corpo e la rotazione gli gira attorno */
       function fig(c, V, key, who, pose, x, y, s, f, o = {}) {
         c.save();
@@ -17008,6 +17008,21 @@ void main(){
         if (u < 1) glow(c, h[0], h[1], w * 5, col, 1);
         c.restore();
       }
+      /* nuvole pronte, disegnate una volta e poi solo spostate */
+      const _nuv = new Map();
+      function nuvola(c, x, y, s, a, b, n = 8) {
+        const k = `${Math.round(x)}|${a}|${b}|${n}`;
+        let g = _nuv.get(k);
+        if (!g) {
+          g = mkCanvas(980, 260);
+          const q = g.getContext("2d");
+          q.scale(2, 2);
+          cumulo(q, 200, 104, 1, a, b, n);
+          _nuv.set(k, g);
+          if (_nuv.size > 70) _nuv.delete(_nuv.keys().next().value);
+        }
+        c.drawImage(g, x - 200 * s, y - 104 * s, 490 * s, 130 * s);
+      }
       /* cielo che scorre, per le scene in aria */
       function cielo(c, t, o = {}) {
         const { v = 26, a = "#2a7fe0", b = "#bfeaff", dir = 1, n = 12 } = o;
@@ -17016,7 +17031,7 @@ void main(){
           const s = 0.7 + hash(i * 3) * 1.5,
             y = ((((hash(i * 7) * 1300 + dir * t * v * s) % 1300) + 1300) % 1300) - 300,
             x = hash(i * 5) * 1500 - 110;
-          cumulo(c, x, y, s, "#ffffff", mix(b, "#8fb0e0", 0.35), 8);
+          nuvola(c, x, y, s, "#ffffff", mix(b, "#8fb0e0", 0.35), 8);
         }
       }
       /* sagoma piatta di un personaggio, dal suo foglio trasparente */
@@ -18731,7 +18746,7 @@ void main(){
               if (t > 12) {
                 c.save();
                 c.globalAlpha = clamp((t - 12) / 6, 0, 1);
-                bigText(c, "ULTIMO SCATTO", 640, 640, 62, { fill: ["#fff", "#ffc1d3"], skew: 0.1 });
+                bigText(c, "ULTIMO SCATTO", 640, 582, 62, { fill: ["#fff", "#ffc1d3"], skew: 0.1 });
                 c.restore();
               }
             },
@@ -19030,6 +19045,8 @@ void main(){
         const a = E.out3(clamp((t - 6) / 10, 0, 1)),
           x = lerp(-620, 0, a);
         c.save();
+        c.translate(0, 20);
+        c.save();
         c.translate(x, 0);
         c.transform(1, 0, -0.16, 1, 0, 0);
         c.font = `32px ${FT}`;
@@ -19041,6 +19058,7 @@ void main(){
         c.restore();
         bigText(c, "SCENA " + n, x + 142, 108, 32, { fill: INK, out: 0, drop: 0 });
         bigText(c, txt, x + 268, 108, 32, { align: "left", out: 0, drop: 0 });
+        c.restore();
       }
       /* occhiali da sole, agganciati alla testa */
       function occhiali(c, r) {
@@ -19374,17 +19392,18 @@ void main(){
         for (const [col, k] of C) {
           const r = R * k * E.out3(clamp(u * 1.3, 0, 1));
           c.fillStyle = col;
-          c.beginPath();
+          const cer = (X, Y, q) => {
+            c.beginPath();
+            c.arc(X, Y, q, 0, TAU);
+            c.fill();
+          };
           for (let i = 0; i < 18; i++) {
             const a = (i / 18) * TAU + hash(i + sd) + u * 0.5,
               d = r * (0.5 + hash(i * 3 + sd) * 0.34),
               q = r * (0.32 + hash(i * 7 + sd) * 0.26);
-            c.moveTo(x + Math.cos(a) * d + q, y + Math.sin(a) * d * 0.86);
-            c.arc(x + Math.cos(a) * d, y + Math.sin(a) * d * 0.86 - u * r * 0.3 * hash(i), q, 0, TAU);
+            cer(x + Math.cos(a) * d, y + Math.sin(a) * d * 0.86 - u * r * 0.3 * hash(i), q);
           }
-          c.moveTo(x + r * 0.7, y);
-          c.arc(x, y, r * 0.7, 0, TAU);
-          c.fill();
+          cer(x, y, r * 0.7);
         }
       }
       function sedia(c) {
@@ -19843,8 +19862,9 @@ void main(){
               cielo(c, t + 130, { v: 24, dir: -1, a: "#ff8a5a", b: "#ffe6b8", n: 10 });
               scie(c, t, { ang: Math.PI - 0.32, v: 130, a: 0.6 });
               c.save();
-              c.translate(640, 420 + Math.sin(t * 0.4) * 10);
+              c.translate(640, 462 + Math.sin(t * 0.4) * 10);
               c.rotate(0.3 + Math.sin(t * 0.25) * 0.05);
+              c.scale(0.9, 0.9);
               fig(c, V, "m6", M, wth(LIE, { nhx: -14, nhy: -196, fhx: 10, fhy: -202, ex: "shout", head: 10 }), -170, 66, 1.5, 1, { wx: 0 });
               fig(
                 c,
@@ -19877,7 +19897,7 @@ void main(){
               c.restore();
               for (let i = 0; i < 9; i++) {
                 const x = ((((hash(i * 3) * 1700 - t * 46) % 1700) + 1700) % 1700) - 260;
-                cumulo(c, x, 700 + hash(i) * 50, 1.3 + hash(i * 7), "#ffffff", "#ffd0a8", 8);
+                nuvola(c, x, 700 + hash(i) * 50, 1.3 + hash(i * 7), "#ffffff", "#ffd0a8", 8);
               }
             },
           },
@@ -20558,7 +20578,7 @@ void main(){
         const a = E.out3(clamp((t - 3) / 9, 0, 1));
         if (a <= 0) return;
         c.save();
-        c.translate(lerp(-760, 40, a), 0);
+        c.translate(lerp(-760, 40, a), 22);
         c.save();
         c.transform(1, 0, -0.16, 1, 0, 0);
         c.font = `italic 700 46px ${FB}`;
