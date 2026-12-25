@@ -8111,7 +8111,7 @@
         constructor(stage, w, res) {
           this.st = stage;
           this.res = res;
-          this.fv = w.F.map((f) => new FV(f.ch, Math.min(2, res * 1.18)));
+          this.fv = w.F.map((f) => new FV(f.ch, Math.min(2.4, res * 1.26)));
           this.cam = { x: 0, y: 0, z: 1.06 };
           this.sh = 0;
           this.kick = 0;
@@ -14831,6 +14831,7 @@ void main(){
         const G2 = { live: false, w: null, V: null, H: null };
         let mode = "title",
           R = 1,
+          RH = 1,
           q = 1,
           last = 0,
           acc = 0,
@@ -14843,29 +14844,42 @@ void main(){
           ql = "",
           qr = "",
           done = 0,
-          slow = 0,
-          cnt = 0,
+          win = [],
+          bad = 0,
+          good = 0,
+          ups = 0,
+          warm = 0,
+          refit = false,
           postOn = false;
+        /* risoluzione interna: nativa fino a 2560×1440, ridotta di q solo se il computer non sta al passo */
         G2.fit = (force) => {
           const r = box.getBoundingClientRect(),
             d = Math.min(devicePixelRatio || 1, 2),
-            n = clamp(((r.width * d) / VW) * q * (OPT.fx ? 1 : 0.8), 0.45, 1.5),
-            k = Math.round(n * 40) / 40;
+            top = TOUCH.on ? 1.5 : 2,
+            n = ((r.width * d) / VW) * (OPT.fx ? 1 : 0.8),
+            step = (v) => Math.round(v * 40) / 40,
+            k = step(clamp(n * q, 0.45, top)),
+            kh = step(clamp((r.width * d) / VW, 0.5, top));
           postOn = !!(post && post.ok && OPT.fx);
           View.lens = postOn;
           cvV.style.display = postOn ? "" : "none";
           cvS.style.visibility = postOn ? "hidden" : "";
+          if (force || Math.abs(kh - RH) > 0.02) {
+            RH = kh;
+            cvH.width = Math.round(VW * RH);
+            cvH.height = Math.round(VH * RH);
+          }
           if (!force && Math.abs(k - R) < 0.02) return;
           R = k;
-          cvS.width = cvH.width = Math.round(VW * R);
-          cvS.height = cvH.height = Math.round(VH * R);
+          cvS.width = Math.round(VW * R);
+          cvS.height = Math.round(VH * R);
           if (G2.V) G2.V.setRes(R);
         };
         if (post) post.onlost = () => G2.fit(true);
         const hud0 = () => {
             hc.setTransform(1, 0, 0, 1, 0, 0);
             hc.clearRect(0, 0, cvH.width, cvH.height);
-            hc.setTransform(R, 0, 0, R, 0, 0);
+            hc.setTransform(RH, 0, 0, RH, 0, 0);
             hc.globalAlpha = 1;
           },
           sc0 = () => {
@@ -14892,7 +14906,7 @@ void main(){
         };
         const stage = (id) => {
           if (stId !== id) {
-            st = STAGES[id](clamp(R, 0.8, 1.5));
+            st = STAGES[id](clamp(RH, 0.8, 1.5));
             stId = id;
           }
           return st;
@@ -14922,6 +14936,8 @@ void main(){
           done = 0;
           paused = false;
           last = 0;
+          warm = 0;
+          win.length = 0;
           setLive(true);
           UI.hide();
           INPUT.clear();
@@ -15031,7 +15047,7 @@ void main(){
           V.draw(sc, w, al, w.done ? d2 * 60 : sp);
           flush(V);
           const hm = cfg.mode === "solo" || cfg.mode === "train" ? 1 : cfg.mode === "duo" ? 3 : cfg.mode === "net" ? 1 << NET.me : 0;
-          G2.H.draw(w, V, d2, R, { keys: labels(), touch: TOUCH.on, human: hm });
+          G2.H.draw(w, V, d2, RH, { keys: labels(), touch: TOUCH.on, human: hm });
           if (TOUCH.on) {
             const b = document.getElementById("btns");
             if (b) {
@@ -15050,6 +15066,10 @@ void main(){
           last = ts;
           const dt = Math.min(raw, 0.1);
           if (dt <= 0) return;
+          if (refit) {
+            refit = false;
+            G2.fit();
+          }
           if (UI.cur) INPUT.pad();
           for (const k of INPUT.nav()) UI.nav(k);
           ART.tick(dt);
@@ -15071,16 +15091,27 @@ void main(){
             else ART.title(sc, hc);
             if (mode !== "fight") flush(null);
           }
-          /* se il computer fatica, si abbassa la risoluzione prima che si noti */
-          if (mode === "fight" && !paused && document.visibilityState === "visible") {
-            slow += raw;
-            if (++cnt >= 80) {
-              const a = slow / cnt;
-              slow = 0;
-              cnt = 0;
-              if (a > 0.021 && a < 0.09 && q > 0.62) {
-                q *= 0.84;
-                G2.fit();
+          /* qualità automatica: guarda il ritmo tipico, non i singoli singhiozzi, e se può torna su */
+          if (mode === "fight" && !paused && !document.hidden && raw < 0.2 && (warm += raw) > 2) {
+            win.push(raw);
+            if (win.length >= 90) {
+              const t = win.sort((a, b) => a - b)[54];
+              win.length = 0;
+              if (t > 0.0205) {
+                good = 0;
+                if (++bad >= 2 && q > 0.62) {
+                  bad = 0;
+                  q *= 0.84;
+                  refit = true;
+                }
+              } else {
+                bad = 0;
+                if (q < 1 && ups < 2 && ++good >= 5) {
+                  good = 0;
+                  ups++;
+                  q = Math.min(1, q / 0.84);
+                  refit = true;
+                }
               }
             }
           }
@@ -15088,7 +15119,7 @@ void main(){
         View.prototype.setRes = function (r) {
           this.res = r;
           for (const v of this.fv) {
-            v.res = Math.min(2, r * 1.18);
+            v.res = Math.min(2.4, r * 1.26);
             v.cv.width = LWD * v.res;
             v.cv.height = LHT * v.res;
           }
@@ -15107,7 +15138,9 @@ void main(){
           requestAnimationFrame(frame);
           document.getElementById("load").classList.add("off");
           setTimeout(() => document.getElementById("load").remove(), 500);
-          addEventListener("resize", () => G2.fit());
+          addEventListener("resize", () => {
+            refit = true;
+          });
           document.addEventListener("visibilitychange", () => {
             last = 0;
             if (document.hidden) SND.suspend(true);
@@ -15124,6 +15157,9 @@ void main(){
           },
           get q() {
             return q;
+          },
+          get RH() {
+            return RH;
           },
           get post() {
             return postOn;
