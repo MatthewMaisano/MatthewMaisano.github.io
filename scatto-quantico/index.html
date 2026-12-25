@@ -1078,31 +1078,16 @@
       /* scritta a rilievo: contorno inchiostro, riempimento, ombra sfalsata */
       const FT = '"Dela Gothic One", "Arial Black", Impact, sans-serif',
         FB = '"Barlow Semi Condensed", "Arial Narrow", Arial, sans-serif';
-      function bigText(c, txt, x, y, size, o = {}) {
-        const {
-          fill = "#fff",
-          ink = "#170e2b",
-          out = size * 0.13,
-          drop = size * 0.07,
-          dropCol = ink,
-          align = "center",
-          font = FT,
-          sub,
-          skew = 0,
-          base = "middle",
-          track = 0,
-        } = o;
-        c.save();
-        c.translate(x, y);
+      function inkText(c, txt, size, o) {
+        const { fill = "#fff", ink = "#170e2b", out = size * 0.13, drop = size * 0.07, align = "center", font = FT, wt = "", skew = 0 } = o;
         if (skew) c.transform(1, 0, -skew, 1, 0, 0);
-        c.font = `${size}px ${font}`;
+        c.font = `${wt}${size}px ${font}`;
         c.textAlign = align;
-        c.textBaseline = base;
+        c.textBaseline = "middle";
         c.lineJoin = "round";
-        if ("letterSpacing" in c) c.letterSpacing = track + "px";
         if (drop) {
-          c.strokeStyle = dropCol;
-          c.fillStyle = dropCol;
+          c.strokeStyle = ink;
+          c.fillStyle = ink;
           c.lineWidth = out * 2;
           c.strokeText(txt, 0, drop + out * 0.4);
           c.fillText(txt, 0, drop + out * 0.4);
@@ -1118,9 +1103,52 @@
           c.fillStyle = g;
         } else c.fillStyle = fill;
         c.fillText(txt, 0, 0);
-        if (sub) sub(c);
-        if ("letterSpacing" in c) c.letterSpacing = "0px";
-        c.restore();
+      }
+      /* Ricalcare i contorni dei caratteri a ogni fotogramma è il lavoro più pesante di tutti:
+   sulle tele che si ridisegnano di continuo ogni scritta si prepara una volta e poi si riusa. */
+      const _txt = new Map();
+      function bigText(c, txt, x, y, size, o = {}) {
+        const cv = c.canvas;
+        if (!cv.live || o.live) {
+          c.save();
+          c.translate(x, y);
+          inkText(c, txt, size, o);
+          c.restore();
+          return;
+        }
+        const m = c.getTransform(),
+          sc = Math.hypot(m.a, m.b),
+          b0 = cv.width / VW,
+          z = sc / b0,
+          r = b0 * (z < 1.15 ? 1 : z < 1.75 ? 1.6 : 2.2),
+          { out = size * 0.13, drop = size * 0.07, skew = 0 } = o;
+        const key = `${txt}|${size}|${r}|${o.fill}|${o.ink}|${out}|${drop}|${o.align}|${o.font}|${o.wt}|${skew}`;
+        let s = _txt.get(key);
+        if (!s) {
+          const g = mkCanvas(1, 1),
+            k = g.getContext("2d");
+          k.font = `${o.wt || ""}${size}px ${o.font || FT}`;
+          k.textAlign = o.align || "center";
+          k.textBaseline = "middle";
+          const q = k.measureText(txt),
+            A = q.actualBoundingBoxAscent,
+            D = q.actualBoundingBoxDescent,
+            px = out + Math.abs(skew) * Math.max(A, D) + 3;
+          const l = q.actualBoundingBoxLeft + px,
+            u = A + out + 3;
+          s = { g, l, u, r };
+          g.width = Math.ceil((l + q.actualBoundingBoxRight + px) * r);
+          g.height = Math.ceil((u + D + out * 1.4 + drop + 3) * r);
+          k.setTransform(r, 0, 0, r, l * r, u * r);
+          inkText(k, txt, size, o);
+          _txt.set(key, s);
+          if (_txt.size > 90) _txt.delete(_txt.keys().next().value);
+        }
+        if (!m.b && !m.c && m.a > 0 && Math.abs(sc - r) < 0.004) {
+          c.setTransform(1, 0, 0, 1, Math.round(m.a * (x - s.l) + m.e), Math.round(m.d * (y - s.u) + m.f));
+          c.drawImage(s.g, 0, 0);
+          c.setTransform(m);
+        } else c.drawImage(s.g, x - s.l, y - s.u, s.g.width / r, s.g.height / r);
       }
 
       /* ───────────────────────── Personaggi: scheletro e disegno ─────────────────────────
@@ -5927,14 +5955,19 @@
                 }
               }
             });
-            at(0.3, () => neon(c, 0, 214, t));
+            at(0.3, () => neon(c, 0, 214, t, res));
           },
         };
       }
-      function neon(c, x, y, t) {
-        const f = hash(Math.floor(t * 14)) > 0.05 || t % 9 > 1 ? 1 : 0.35;
-        c.save();
-        c.translate(x, y);
+      const _neon = new Map();
+      function neonSign(res, f) {
+        // l'insegna si disegna una volta accesa e una volta quasi spenta
+        const id = res + "|" + f;
+        if (_neon.has(id)) return _neon.get(id);
+        const cv = mkCanvas(440 * res, 270 * res),
+          c = cv.getContext("2d");
+        c.scale(res, res);
+        c.translate(216, 178);
         c.textAlign = "center";
         c.textBaseline = "middle";
         c.lineJoin = "round";
@@ -5971,7 +6004,12 @@
           c.font = "43px " + FT;
           c.strokeText("SI SCATTA", 0, 19);
         }
-        c.restore();
+        _neon.set(id, cv);
+        return cv;
+      }
+      function neon(c, x, y, t, res) {
+        const f = hash(Math.floor(t * 14)) > 0.05 || t % 9 > 1 ? 1 : 0.35;
+        c.drawImage(neonSign(res, f), x - 216, y - 178, 440, 270);
         glow(c, x, y, 250, "#ff4f9a", 0.3 * f);
       }
       /* simboli della casa: diaframma e atomo */
@@ -9459,15 +9497,8 @@
             c.save();
             c.translate(p.x, p.y);
             c.rotate(p.r);
-            c.font = `700 ${p.s}px ${FB}`;
-            c.textAlign = "center";
-            c.textBaseline = "middle";
-            c.lineJoin = "round";
-            c.lineWidth = 6;
-            c.strokeStyle = INK;
-            c.strokeText(p.tx, 0, 0);
-            c.fillStyle = p.c;
-            c.fillText(p.tx, 0, 0);
+            c.scale(p.s / 26, p.s / 26);
+            bigText(c, p.tx, 0, 0, 26, { font: FB, wt: "700 ", out: 3, drop: 0, fill: p.c });
             c.restore();
             break;
           case "hex":
@@ -10584,13 +10615,14 @@ void main(){
               bigText(c, "" + q.n, 0, 0, 78, { align: i ? "right" : "left", fill: ["#fff", K.a], skew: 0.1 });
               c.restore();
               bigText(c, "COLPI", 4 * S, 54, 24, { align: i ? "right" : "left", out: 5, drop: 2 });
-              c.font = "700 20px " + FB;
-              c.textAlign = i ? "right" : "left";
-              c.lineWidth = 6;
-              c.strokeStyle = INK;
-              c.strokeText(Math.round(q.d) + " danni", 4 * S, 86);
-              c.fillStyle = "#ffe9b0";
-              c.fillText(Math.round(q.d) + " danni", 4 * S, 86);
+              bigText(c, Math.round(q.d) + " danni", 4 * S, 79, 20, {
+                align: i ? "right" : "left",
+                font: FB,
+                wt: "700 ",
+                out: 3,
+                drop: 0,
+                fill: "#ffe9b0",
+              });
               c.restore();
             }
           }
@@ -10679,14 +10711,7 @@ void main(){
           if (q.sub) {
             c.save();
             c.translate(x, 0);
-            c.font = `700 28px ${FB}`;
-            c.textAlign = "center";
-            c.textBaseline = "middle";
-            c.lineWidth = 8;
-            c.strokeStyle = INK;
-            c.strokeText(q.sub, 0, 58);
-            c.fillStyle = "#fff";
-            c.fillText(q.sub, 0, 58);
+            bigText(c, q.sub, 0, 58, 28, { font: FB, wt: "700 ", out: 4, drop: 0 });
             c.restore();
           }
           c.restore();
@@ -10919,14 +10944,7 @@ void main(){
         title.forEach((s, k) =>
           bigText(c, s, 0, (k - (title.length - 1) / 2) * 72, s.length > 9 ? 60 : 70, { fill: ["#fff", "#fff3c4"], skew: 0.1 })
         );
-        c.font = `700 25px ${FB}`;
-        c.textAlign = "center";
-        c.lineWidth = 7;
-        c.strokeStyle = INK;
-        const sy = title.length * 36 + 32;
-        c.strokeText(sub, 0, sy);
-        c.fillStyle = "#fff";
-        c.fillText(sub, 0, sy);
+        bigText(c, sub, 0, title.length * 36 + 24, 25, { font: FB, wt: "700 ", out: 3.5, drop: 0 });
         c.restore();
       }
 
@@ -11070,7 +11088,7 @@ void main(){
           beams(1);
           c.save();
           c.globalAlpha = clamp((t - 56) / 10, 0, 1);
-          bigText(c, (13.6 * E.in(u)).toFixed(1).replace(".", ",") + " TeV", cx, cy - 240, 46, { fill: ["#fff", "#8ff1ff"] });
+          bigText(c, (13.6 * E.in(u)).toFixed(1).replace(".", ",") + " TeV", cx, cy - 240, 46, { fill: ["#fff", "#8ff1ff"], live: 1 });
           c.restore();
         } else {
           // evento: tracce curve e torri dei calorimetri
@@ -13854,15 +13872,9 @@ void main(){
             ]) {
               const L = w === "matthew";
               bigText(h, NAME(w), L ? 60 : VW - 60, 132, 46, { align: L ? "left" : "right", fill: on ? ["#fff", COL[w].a] : ["#c9bde4", "#8f80ba"] });
-              h.font = `700 24px ${FB}`;
-              h.textAlign = L ? "left" : "right";
-              h.textBaseline = "middle";
-              h.lineWidth = 7;
-              h.strokeStyle = INK;
-              h.strokeText(CONFIG[w].ruolo, L ? 62 : VW - 62, 174);
-              h.fillStyle = "#fff";
-              h.fillText(CONFIG[w].ruolo, L ? 62 : VW - 62, 174);
+              bigText(h, CONFIG[w].ruolo, L ? 62 : VW - 62, 174, 24, { align: L ? "left" : "right", font: FB, wt: "700 ", out: 3.5, drop: 0 });
               const tg = on ? tags[0] : tags[1];
+              h.textBaseline = "middle";
               h.font = `22px ${FT}`;
               const tw = h.measureText(tg).width + 34,
                 X = L ? 62 : VW - 62 - tw;
@@ -13916,15 +13928,7 @@ void main(){
             ]) {
               const X = x + d * 500 * (1 - E.out3(clamp((t - 6) / 16, 0, 1)));
               bigText(h, NAME(w), X, 610, 78, { align: al, fill: ["#fff", COL[w].a] });
-              h.font = `700 27px ${FB}`;
-              h.textAlign = al;
-              h.textBaseline = "middle";
-              h.lineWidth = 8;
-              h.strokeStyle = INK;
-              const q = "«" + (d < 0 ? ql : qr) + "»";
-              h.strokeText(q, X, 672);
-              h.fillStyle = "#fff";
-              h.fillText(q, X, 672);
+              bigText(h, "«" + (d < 0 ? ql : qr) + "»", X, 672, 27, { align: al, font: FB, wt: "700 ", out: 4, drop: 0 });
             }
             if (b > 0) {
               const s = lerp(3, 1, E.out3(b));
@@ -14822,6 +14826,7 @@ void main(){
           cvH = document.getElementById("hud"),
           sc = cvS.getContext("2d", { alpha: false }),
           hc = cvH.getContext("2d");
+        cvS.live = cvH.live = true;
         let post = null;
         try {
           post = new Post(cvV);
