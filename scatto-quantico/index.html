@@ -533,6 +533,9 @@
         user-select: text;
         -webkit-user-select: text;
       }
+      input.code::placeholder {
+        color: rgba(23, 14, 43, 0.2);
+      }
       .big {
         font:
           400 3.4em/1.1 "Dela Gothic One",
@@ -14317,7 +14320,7 @@ void main(){
           GAME.go("title", 1);
           show(
             "net",
-            `<div class="panel sm"><h2>A distanza</h2><p>Uno dei due crea la partita e manda il link all'altro. Ognuno gioca dal suo schermo.</p>${err ? `<p class="err">${esc(err)}</p>` : ""}<div class="row" style="margin-bottom:1em"><button class="b" id="nh">Crea una partita</button></div><p class="lab">Hai già un codice?</p><div class="row"><input class="code" id="nc" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Codice della partita"><button class="b" id="nj">Entra</button></div><p style="margin:1.2em 0 0"><button class="b sm" id="bk">Indietro</button></p></div>`,
+            `<div class="panel sm"><h2>A distanza</h2><p>Uno dei due crea la partita e manda il link all'altro. Ognuno gioca dal suo schermo.</p>${err ? `<p class="err">${esc(err)}</p>` : ""}<div class="row" style="margin-bottom:1em"><button class="b" id="nh">Crea una partita</button></div><p class="lab">Hai già un codice?</p><div class="row"><input class="code" id="nc" maxlength="4" placeholder="ABCD" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Codice della partita"><button class="b" id="nj">Entra</button></div><p style="margin:1.2em 0 0"><button class="b sm" id="bk">Indietro</button></p></div>`,
             () => {
               NET.close();
               S.title();
@@ -14434,8 +14437,9 @@ void main(){
 
       /* ───────────────────────── Partite a distanza ─────────────────────────
    I due browser si parlano direttamente (WebRTC); il server gratuito di PeerJS serve solo a farli
-   incontrare. Ognuno simula la partita da sé: si scambiano soltanto i tasti premuti. Se un tasto
-   dell'altro arriva tardi si torna indietro di qualche passo e si ricalcola, così non si avverte ritardo. */
+   incontrare. Se le due reti non lo permettono, si passa da un ripetitore pubblico (HiveMQ, MQTT).
+   Ognuno simula la partita da sé: ci si scambia soltanto i tasti premuti. Se un tasto dell'altro
+   arriva tardi si torna indietro di qualche passo e si ricalcola, così non si avverte ritardo. */
       const NET = (() => {
         const N = {
             on: false,
@@ -14444,12 +14448,17 @@ void main(){
             opts: undefined,
             lib: "https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js",
             sri: "sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu",
+            relay: "wss://broker.hivemq.com:8884/mqtt",
+            wait: 5000,
           },
           PRE = "scatto-quantico-",
+          TOP = "scatto-quantico/1/",
           DEL = 2,
           MAXR = 9;
         let peer = null,
           conn = null,
+          rl = null,
+          tok = 0,
           timer = 0,
           w = null,
           f = 0,
@@ -14471,7 +14480,12 @@ void main(){
           chk = new Map(),
           tag = null,
           beat = 0,
-          dn = 0;
+          dn = 0,
+          mid = 0,
+          run = 0,
+          rt = 0,
+          nag = 0,
+          sent = null;
         const load = () =>
           window.Peer
             ? Promise.resolve()
@@ -14487,7 +14501,11 @@ void main(){
                 document.head.append(s);
               });
         const NOWEB = "Qui dentro il gioco non può collegarsi a un'altra persona. Aprilo dalla pagina su GitHub o dal file sul computer.",
-          FAIL = "Non riesco a collegarmi. Controlla la connessione di entrambi e riprova.";
+          FAIL = "Non riesco a collegarmi. Controlla la connessione di entrambi e riprova.",
+          NOCODE = "Nessuna partita con questo codice. Controllalo e riprova.",
+          BUSY = "In questa partita ci sono già due persone.";
+        const framed = () => window.top !== window.self,
+          rid = () => Math.random().toString(36).slice(2, 10).padEnd(8, "0");
         const send = (m) => {
           if (conn && conn.open)
             try {
@@ -14495,19 +14513,22 @@ void main(){
             } catch (e) {}
         };
         N.close = () => {
+          tok++;
           clearTimeout(timer);
           clearInterval(beat);
           N.on = false;
           w = null;
           const p = peer,
-            c = conn;
-          peer = conn = null;
+            c = conn,
+            r = rl;
+          peer = conn = rl = null;
           try {
             c && c.close();
           } catch (e) {}
           try {
             p && p.destroy();
           } catch (e) {}
+          if (r) r.close();
           if (tag) {
             tag.remove();
             tag = null;
@@ -14519,63 +14540,272 @@ void main(){
           if (live) GAME.go("title", 1);
           UI.net(m);
         };
-        async function open(id) {
-          if (!window.RTCPeerConnection || window.top !== window.self) {
-            fail(NOWEB);
-            return null;
-          }
+
+        /* ── ripetitore: il minimo di MQTT 3.1.1 su WebSocket; se la linea cade si riaggancia da solo ── */
+        const utf = new TextEncoder(),
+          utd = new TextDecoder(),
+          str = (s) => {
+            const b = utf.encode(s);
+            return [b.length >> 8, b.length & 255, ...b];
+          },
+          pkt = (t, b) => {
+            const l = [];
+            let n = b.length;
+            do {
+              const d = n & 127;
+              n >>= 7;
+              l.push(n ? d | 128 : d);
+            } while (n);
+            return new Uint8Array([t, ...l, ...b]);
+          };
+        function relay(topic, onmsg, onready) {
+          let ws = null,
+            up = false,
+            off = false,
+            buf = new Uint8Array(0),
+            pause = 400;
+          const dial = () => {
+            if (off) return;
+            up = false;
+            buf = new Uint8Array(0);
+            let s;
+            try {
+              s = ws = new WebSocket(N.relay, "mqtt");
+            } catch (e) {
+              return;
+            }
+            s.binaryType = "arraybuffer";
+            s.onopen = () => s.send(pkt(16, [...str("MQTT"), 4, 2, 0, 40, ...str("sq" + rid() + rid())]));
+            s.onclose = () => {
+              if (off || s !== ws) return;
+              up = false;
+              setTimeout(dial, pause);
+              pause = Math.min(pause * 2, 4000);
+            };
+            s.onmessage = (e) => {
+              const a = new Uint8Array(e.data),
+                b = new Uint8Array(buf.length + a.length);
+              b.set(buf);
+              b.set(a, buf.length);
+              buf = b;
+              while (buf.length > 1) {
+                let i = 1,
+                  k = 1,
+                  n = 0,
+                  d;
+                do {
+                  if (i >= buf.length) return;
+                  d = buf[i++];
+                  n += (d & 127) * k;
+                  k *= 128;
+                } while (d & 128);
+                if (buf.length < i + n) return;
+                const t = buf[0] >> 4,
+                  p = buf.slice(i, i + n);
+                buf = buf.slice(i + n);
+                if (t === 2) {
+                  if (p[1]) s.close();
+                  else s.send(pkt(130, [0, 1, ...str(topic), 0]));
+                } else if (t === 9) {
+                  up = true;
+                  pause = 400;
+                  if (onready) {
+                    const g = onready;
+                    onready = null;
+                    g();
+                  }
+                } else if (t === 3) {
+                  let m = null;
+                  try {
+                    m = JSON.parse(utd.decode(p.slice(2 + ((p[0] << 8) | p[1]))));
+                  } catch (x) {}
+                  if (m && Array.isArray(m.m)) onmsg(m);
+                }
+              }
+            };
+          };
+          dial();
+          const ping = setInterval(() => {
+            if (up) ws.send(new Uint8Array([192, 0]));
+          }, 20000);
+          return {
+            pub(to, m) {
+              if (up) ws.send(pkt(48, [...str(to), ...utf.encode(JSON.stringify(m))]));
+            },
+            close() {
+              off = true;
+              clearInterval(ping);
+              try {
+                if (up) ws.send(new Uint8Array([224, 0]));
+                ws.close();
+              } catch (e) {}
+              up = false;
+            },
+          };
+        }
+        /* stessa forma di un collegamento diretto; i messaggi importanti partono tre volte e contano una */
+        function link(r, to, gid) {
+          const H = { data: [], close: [], error: [], open: [] },
+            had = new Set();
+          let n = 0;
+          const c = {
+            relay: true,
+            gid,
+            open: true,
+            on: (k, g) => H[k].push(g),
+            send(m) {
+              const e = { g: gid, n: "ipc".includes(m[0]) ? 0 : ++n, m };
+              r.pub(to, e);
+              if (e.n)
+                for (const d of [200, 700])
+                  setTimeout(() => {
+                    if (c.open) r.pub(to, e);
+                  }, d);
+            },
+            got(e) {
+              if (e.n) {
+                if (had.has(e.n)) return;
+                had.add(e.n);
+              }
+              if (e.m[0] === "bye") {
+                c.open = false;
+                H.close.forEach((g) => g());
+              } else H.data.forEach((g) => g(e.m));
+            },
+            close() {
+              if (c.open) {
+                c.open = false;
+                r.pub(to, { g: gid, m: ["bye"] });
+              }
+            },
+          };
+          return c;
+        }
+
+        async function open(id, t) {
+          if (!window.RTCPeerConnection) return null;
           try {
             await load();
           } catch (e) {
-            fail(FAIL);
             return null;
           }
+          if (t !== tok) return null;
           const p = (peer = id ? new Peer(id, N.opts) : new Peer(N.opts));
-          p.on("error", (e) => {
-            if (p !== peer) return;
-            fail(e.type === "peer-unavailable" ? "Nessuna partita con questo codice. Controllalo e riprova." : FAIL);
-          });
-          p.on("disconnected", () => {
-            if (p === peer && !p.destroyed)
-              try {
-                p.reconnect();
-              } catch (e) {}
-          });
+          p.on("disconnected", () =>
+            setTimeout(() => {
+              if (p === peer && !p.destroyed && p.disconnected)
+                try {
+                  p.reconnect();
+                } catch (e) {}
+            }, 1500)
+          );
           return p;
         }
         N.create = async () => {
+          if (framed()) return fail(NOWEB);
           N.close();
+          const t = tok;
           N.host = true;
           N.me = 0;
           UI.netMsg("Preparo la partita…");
-          const code = Array.from({ length: 4 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[(Math.random() * 32) | 0]).join(""),
-            p = await open(PRE + code);
-          if (!p) return;
-          clearTimeout(timer);
-          timer = setTimeout(() => fail(FAIL), 15000);
-          p.on("open", () => {
+          let up = 0;
+          const code = Array.from({ length: 4 }, () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[(Math.random() * 32) | 0]).join("");
+          const show = () => {
+            if (t !== tok || conn || up++) return;
             clearTimeout(timer);
-            const web = /^https?:$/.test(location.protocol) && window.top === window.self;
-            UI.netWait(code, web ? location.href.split("#")[0] + "#gioca-" + code : "");
-          });
-          p.on("connection", (c) => {
-            if (conn) {
-              c.on("open", () => c.close());
-              return;
-            }
-            wire(c);
+            UI.netWait(code, /^https?:$/.test(location.protocol) ? location.href.split("#")[0] + "#gioca-" + code : "");
+          };
+          timer = setTimeout(() => {
+            if (t === tok) fail(FAIL);
+          }, 15000);
+          const r = (rl = relay(
+            TOP + code + "/h",
+            (e) => {
+              if (t !== tok || !/^[a-z0-9]{8}$/.test(e.g)) return;
+              const to = TOP + code + "/" + e.g,
+                hi = e.m[0] === "hi";
+              if (conn && conn.gid === e.g) {
+                if (hi) conn.send(["ok"]);
+                else conn.got(e);
+              } else if (hi) {
+                if (conn) r.pub(to, { m: ["no"] });
+                else wire(link(r, to, e.g));
+              }
+            },
+            show
+          ));
+          const p = await open(PRE + code, t);
+          if (!p) return;
+          p.on("open", show);
+          p.on("connection", (c) =>
+            c.on("open", () => {
+              if (conn) {
+                c.send(["no"]);
+                setTimeout(() => c.close(), 400);
+              } else if (t === tok) wire(c);
+            })
+          );
+          p.on("error", (e) => {
+            if (t === tok && !conn && e.type === "unavailable-id") N.create();
           });
         };
         N.join = async (code) => {
+          if (framed()) return fail(NOWEB);
           N.close();
+          const t = tok;
           N.host = false;
           N.me = 1;
           UI.netMsg("Mi collego…", "Codice " + code);
-          const p = await open();
-          if (!p) return;
-          clearTimeout(timer);
-          timer = setTimeout(() => fail(FAIL), 20000);
-          p.on("open", () => wire(p.connect(PRE + code, { reliable: true, serialization: "json" })));
+          let none = 0,
+            alt = 0,
+            met = 0,
+            up = 0;
+          const around = () => {
+            // la via diretta non si apre: si bussa dal ripetitore
+            if (t !== tok || conn || alt++) return;
+            clearTimeout(timer);
+            timer = setTimeout(
+              () => {
+                if (t === tok) fail(none || (up && !met) ? NOCODE : FAIL);
+              },
+              none ? 5000 : 11000
+            );
+            const g = rid(),
+              to = TOP + code + "/h",
+              r = (rl = relay(
+                TOP + code + "/" + g,
+                (e) => {
+                  if (t !== tok) return;
+                  c.got(e);
+                },
+                () => {
+                  up = 1;
+                  const hi = () => {
+                    if (t === tok && !conn) {
+                      r.pub(to, { g, m: ["hi"] });
+                      setTimeout(hi, 900);
+                    }
+                  };
+                  hi();
+                }
+              )),
+              c = link(r, to, g);
+            knock(c, t);
+          };
+          timer = setTimeout(around, N.wait);
+          const p = await open(null, t);
+          if (t !== tok) return;
+          if (!p) return around();
+          p.on("error", (e) => {
+            if (e.type === "peer-unavailable") none = 1;
+            around();
+          });
+          p.on("open", () => {
+            if (t === tok && !conn) {
+              met = 1;
+              knock(p.connect(PRE + code, { reliable: true, serialization: "json" }), t);
+            }
+          });
         };
         N.auto = () => {
           const m = /^#gioca-([A-Z0-9]{4})$/i.exec(location.hash);
@@ -14586,38 +14816,72 @@ void main(){
             N.join(m[1].toUpperCase());
           }
         };
+        const knock = (c, t) =>
+          c.on("data", (m) => {
+            if (t !== tok || !Array.isArray(m)) return;
+            if (conn === c) recv(m);
+            else if (!conn && m[0] === "ok") wire(c);
+            else if (!conn && m[0] === "no") fail(BUSY);
+          });
+        /* chi ospita sceglie la prima via che si apre e lo dice con «ok»: da lì in poi tutto passa da c */
         function wire(c) {
           conn = c;
-          c.on("open", () => {
-            clearTimeout(timer);
-            N.on = true;
-            heard = performance.now();
-            clearInterval(beat);
-            beat = setInterval(() => send(["p"]), 1500);
-            rdy = [0, 0];
-            ag = [0, 0];
-            if (N.host) UI.setup("net");
-            else UI.netMsg("Collegati!", "L'altra persona sta scegliendo personaggio e arena.");
-          });
-          c.on("data", (m) => recv(m));
+          clearTimeout(timer);
+          if (c.relay) {
+            const p = peer;
+            peer = null;
+            try {
+              p && p.destroy();
+            } catch (e) {}
+          } else if (rl) {
+            rl.close();
+            rl = null;
+          }
+          N.on = true;
+          mid = run = 0;
+          heard = performance.now();
+          clearInterval(beat);
+          beat = setInterval(() => send(["p", ag[N.me] ? mid : 0]), 1500);
+          rdy = [0, 0];
+          ag = [0, 0];
           const lost = () => {
             if (conn === c) fail("L'altra persona si è scollegata.");
           };
           c.on("close", lost);
           c.on("error", lost);
+          if (N.host) {
+            c.on("data", (m) => {
+              if (conn === c) recv(m);
+            });
+            send(["ok"]);
+            UI.setup("net");
+          } else UI.netMsg("Collegati!", "L'altra persona sta scegliendo personaggio e arena.");
         }
+        addEventListener("pagehide", () => {
+          if (conn && conn.relay) conn.close();
+        });
         let recv = (m) => {
           heard = performance.now();
           if (!Array.isArray(m)) return;
           const [k, a, b, c] = m;
           if (k === "go" && !N.host && a && CONFIG[a.a] && CONFIG[a.b] && a.a !== a.b && STAGES[a.stage]) {
-            rdy[0] = 0;
-            ag = [0, 0];
-            launch({ mode: "net", a: a.a, b: a.b, stage: a.stage, seed: a.seed | 0 });
-          } else if (k === "rdy") {
+            if (a.id === mid) {
+              if (run) send(["ok2", mid]);
+            } else {
+              mid = a.id;
+              ag = [0, 0];
+              launch({ mode: "net", a: a.a, b: a.b, stage: a.stage, seed: a.seed | 0 });
+            }
+          } else if (k === "rdy" && a === mid) {
             rdy[1 - N.me] = 1;
+            if (run) send(["ok2", mid]);
+          } else if (k === "ok2" && a === mid) {
+            rdy[1 - N.me] = 1;
+          } else if (k === "p" && a && a === mid) {
+            ag[1 - N.me] = 1;
+            both();
           } else if (k === "ch") UI.netMsg("Si cambia", "L'altra persona sta scegliendo personaggio e arena.");
-          else if (k === "ag") {
+          else if (k === "ag" && a === mid) {
             ag[1 - N.me] = 1;
             both();
           } else if (k === "i" && w && Array.isArray(b)) {
@@ -14641,19 +14905,21 @@ void main(){
           }
         };
         const launch = (cfg) => {
-          rdy[N.me] = 0;
+          rdy = [0, 0];
+          run = 0;
           GAME.match(cfg);
         };
         N.start = (cfg) => {
           cfg.mode = "net";
-          rdy = [0, 0];
+          cfg.id = mid = (1 + Math.random() * 1e9) | 0;
           ag = [0, 0];
+          sent = cfg;
           send(["go", cfg]);
           launch(cfg);
         };
         N.again = () => {
           ag[N.me] = 1;
-          send(["ag"]);
+          send(["ag", mid]);
           if (!both()) UI.netMsg("Rivincita?", "Aspetto che anche l'altra persona accetti.");
         };
         const both = () => {
@@ -14666,13 +14932,21 @@ void main(){
         };
         N.change = () => send(["ch"]);
         N.ready = () => {
+          const now = performance.now();
           if (!rdy[N.me]) {
             rdy[N.me] = 1;
-            send(["rdy"]);
+            rt = now;
+            send(["rdy", mid]);
+          } else if (now - rt > 1200) {
+            rt = now;
+            if (N.host) send(["go", sent]);
+            send(["rdy", mid]);
           }
           return !!rdy[1 - N.me];
         };
         N.begin = (x) => {
+          run = 1;
+          nag = 0;
           w = x;
           f = 0;
           dn = 0;
@@ -14688,7 +14962,6 @@ void main(){
           acc = 0;
           adv = 0;
           stall = 0;
-          rdy = [0, 0];
           if (!tag) {
             tag = document.createElement("div");
             tag.className = "net";
@@ -14742,7 +15015,7 @@ void main(){
           {
             const from = Math.max(DEL, ack + 1),
               a = L.slice(from, f + DEL + 1);
-            send(["i", from, a, rLast, f - rLast]);
+            if (!conn || !conn.relay || !(f & 1) || L[f + DEL] !== L[f + DEL - 1]) send(["i", from, a, rLast, f - rLast]);
           }
           if (rb < f) {
             const at = Math.max(rb, f - 40);
@@ -14792,6 +15065,11 @@ void main(){
             if (!one()) {
               acc = Math.min(acc, 1);
               stall += dt;
+              if ((nag += dt) > 0.12) {
+                nag = 0;
+                const from = Math.max(DEL, ack + 1);
+                send(["i", from, L.slice(from, f + DEL), rLast, f - rLast]);
+              }
               break;
             }
             stall = 0;
@@ -14810,6 +15088,7 @@ void main(){
           if (N.on && !document.hidden && performance.now() - heard > 8000) fail("Collegamento interrotto.");
         };
         N.stat = (n) => ({
+          via: conn ? (conn.relay ? "ripetitore" : "diretta") : "",
           f,
           rLast,
           hp: w && w.F.map((q) => q.hp),
